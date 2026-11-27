@@ -11,6 +11,207 @@
 
 - 待办见文档 18.3.0「当前验收状态」的缺口列表
 
+## [1.0.0-beta.2.5] - 2026-11-27
+
+第二个项目（SunsetReverieBlog）暴露的问题。八条，其中两条影响所有项目。
+
+### 修复：`APP_TIMEZONE` 从未生效（重要）
+
+`config/app.php` 声明了 `timezone`，但**没有任何一处消费它**——
+`grep date_default_timezone_set` 在整个 core/components 里零结果。
+php.ini 的默认值（通常 UTC）一直生效。
+
+后果不是「时区显示不对」，而是**业务逻辑错 8 小时**：
+
+```php
+where('published_at', '<=', date('Y-m-d H:i:s'))
+// PHP 算出来是 UTC，数据库 NOW() 是 +08
+// → 刚发布的文章被判成「未发布」，前台要等 8 小时才出现
+```
+
+签到按「今天」去重、积分与评论的 `created_at`、定时任务的时间判断全部偏移。
+
+现在两侧都接上了：
+
+| 位置 | 做法 |
+| --- | --- |
+| PHP 运行时 | `bootstrap()` 里 `applyTimezone()`，在配置加载后、业务代码前 |
+| 数据库会话 | 建连接后 `SET time_zone`（MySQL 用偏移量 `+08:00`，PG 用 `SET TIME ZONE 'Asia/Shanghai'`） |
+
+MySQL 之所以用偏移量而不是时区名：`SET time_zone = 'Asia/Shanghai'` 依赖
+`mysql.time_zone_name` 表被导入，很多托管环境没导，会报 `Unknown or incorrect time zone`。
+
+非法时区名**回退 UTC** 而不抛异常（时区配错不该让应用起不来），
+`php bin/sr env:check` 会报出来。
+
+### 修复：`.env` 把行尾注释当成值（重要）
+
+```dotenv
+MAIL_ENCRYPTION=                 # 空=明文 | tls=STARTTLS(587)
+```
+
+`Env::string('MAIL_ENCRYPTION')` 返回的是**注释文本**：
+
+```text
+'# 空=明文 | tls=STARTTLS(587) | ssl=SMTPS(465)'
+```
+
+根因：`parseValue()` 用 `/\s+#/` 截断注释，要求 `#` 前有空白；
+但传入的 `$raw` 已经被 `trim` 过，`#` 成了首字符，正则匹配不到。
+
+**这条最危险的地方在 `.env.example`**：`APP_KEY`、`JWT_SECRET`、
+`UPLOAD_SIGN_SECRET`、`MAIL_ENCRYPTION`、`MAIL_PASSWORD` 五个字段全是这个写法。
+照抄示例的新项目会拿到「中文注释文本」当密钥——长度看起来够、能启动，
+但**可预测，且所有项目相同**。
+
+修了两处：
+
+1. `parseValue()`：截断后若首字符是 `#`，视为空值（对齐 dotenv 通用预期）
+2. `skeleton/.env.example`：五个字段的注释移到独立行
+
+`env:check` 也加了一条检测：密钥类字段的值里出现 `#` 或中文时告警。
+
+### 新增：Image 支持 AVIF 输出
+
+```php
+$image->open($src)->resize(1200, 0, 'width')->format('avif')->quality(60)->save($dst);
+```
+
+之前白名单只有 `jpeg / png / webp / gif`，选 AVIF 会抛 `ImageException`。
+如果调用方像常见的那样 `catch (\Throwable)` 吞掉异常，表现就是
+**「选了 AVIF 看起来没生效，也没有报错」**，排查成本很高。
+
+改动：
+
+| 位置 | 内容 |
+| --- | --- |
+| `Image::format()` | 白名单加 `avif` |
+| `GdDriver` | `MIMES`、quality 判断、`imagecreatefromavif()` / `imageavif()` 解码编码 |
+| `ImagickDriver` | `MIMES`、quality 判断 |
+
+环境不支持时给**明确**异常（501 + 「当前 GD 不支持 AVIF…请改用 webp」），
+而不是笼统的「编码失败」——调用方需要能据此回退。
+
+### 新增：`Cache::version()` —— 缓存版本号封装
+
+```php
+$v = Cache::version('posts')->current();     // 1
+$posts = Cache::remember("posts:all:{$v}", 300, fn () => $db->table('posts')->get());
+
+Cache::version('posts')->bump();              // → 2，旧 key 不再命中
+```
+
+**解决的问题**：直接用 `increment()` 时，键不存在会从 0 变 1，
+而读取侧通常写 `get($key, 1)` —— 默认值与结果相同，**第一次失效是空操作**。
+症状是「改了数据要等 TTL 过期才更新」，第二次变更才正常，很容易当成偶发问题。
+
+`Cache::version()` 在 `current()` 时顺便初始化，所以首次 `bump()` 就是 2。
+版本号用 `ttl = 0` 写入（永不过期）——它一旦过期会让所有旧缓存「复活」。
+
+### 修复：缓存域隔离让跨域版本号失效
+
+多域项目默认给键加 `{域}:` 前缀。于是：
+
+```text
+后台写  sr:admin:cache:ver:post
+前台读  sr:web:cache:ver:post      ← 永远拿不到
+```
+
+症状是「后台发布文章，前台还是旧内容」。
+
+**修法不是关掉全局开关**（那会引入「管理员和用户 id 都是 1」的冲突），
+而是支持 **store 级覆盖**：
+
+```php
+// config/cache.php
+'stores' => [
+    'shared' => [
+        'driver' => 'file',
+        'isolate_by_domain' => false,   // 这个 store 不加域前缀
+    ],
+],
+
+// 用法
+Cache::store('shared')->increment('cache:ver:post');
+Cache::version('posts', 'shared')->bump();
+```
+
+`isolate_by_domain` 现在支持两层：store 级优先，回退顶层的全局值（默认 `true`）。
+
+### 修复：token 版本号键跨守卫冲突
+
+`revokeAll()` 写的键是 `auth:ver:{id}`。管理员和普通用户是两套账号体系，
+id 都从 1 开始，于是：
+
+```text
+改用户 1 的密码  →  管理员 1 的 Token 也一起失效
+```
+
+现在键带守卫名：
+
+```text
+auth:ver:admin:1
+auth:ver:web:1
+```
+
+顺带在文档里写清了一个容易误解的点：**默认配置下 `revokeAll()` 是空操作**
+（`enforce_version` 默认 `false`，守卫不会比对版本号）。
+
+### 补全：骨架 `.env.example` 从 41 个键到 60 个
+
+`config/*.php` 里用 `env()` 声明了 60 个键，`.env.example` 只有 41 个。
+缺的 19 个都有默认值，不配也能跑，但**排查时看不到**——
+比如想把 `LOG_LEVEL` 调成 `debug`，得先去翻 `config/log.php` 才知道有这开关。
+
+补齐的是：
+
+```text
+API_DEFAULT_DOMAIN  API_ROUTING_MODE  HTTP_MAX_BODY_SIZE
+IMAGE_DRIVER  IMAGE_QUALITY  IMAGE_MEMORY_MB
+LOG_CHANNEL  LOG_LEVEL  LOG_ACCESS  LOG_DAYS
+PAGINATION_DEFAULT  PAGINATION_MAX
+QUEUE_DRIVER  QUEUE_NAME  QUEUE_DB_CONNECTION
+RATELIMIT_ENABLED  RATELIMIT_STORE
+UPLOAD_CHUNK_SIZE  UPLOAD_CONTENT_ADDRESSED
+```
+
+每项都标了「默认值 / 改了影响什么」。
+
+### 文档：启动时序与 Provider 的另一种用途
+
+文档过去只讲了 Provider 的「依赖装配」，没讲**启动时序**，于是这条关键事实
+只能靠读源码得出：**`register()` 早于 `Request::capture()`**。
+
+补了两节：
+
+| 小节 | 内容 |
+| --- | --- |
+| 启动时序 | `boot()` 的 11 个步骤 + `handleRequest()` 里的请求捕获 |
+| Provider 的另一半用途 | 请求预处理（HttpOnly Cookie → Authorization 头） |
+
+后者是所有 Web 项目的共性需求：框架的 JWT 只认 `Authorization: Bearer`，
+而 Web 端为了防 XSS 必须把 token 放 HttpOnly Cookie。因为 `register()` 早于请求捕获，
+在 Provider 里补一个 `$_SERVER` 键就能让请求带上头，不用改框架任何文件。
+
+### 校验
+
+```text
+425 用例 / 1095 断言    通过（+21）
+PHPStan level 8          零错误
+架构检查 8 项             全过
+文档构建                 0 dead link
+```
+
+新增测试：
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `EnvParseTest` | 5 个：空值+注释、值+注释、引号内 `#`、紧贴 `#`、普通值 |
+| `TimezoneTest` | 4 个：常见时区、半小时偏移、已是偏移量、非法回退 |
+| `CacheVersionTest` | 7 个：初始化、首次 bump 是 2、递增、名称隔离、步长、reset、旧写法对照 |
+| `CacheIsolationTest` | 4 个：默认隔离、store 级关闭、store 级覆盖全局、全局关闭 |
+| `JwtVersionKeyTest` | 3 个：守卫隔离、主体隔离、重复 revokeAll 递增 |
+
 ## [1.0.0-beta.2.4] - 2026-11-13
 
 第二个真实项目（SunsetReverieBlog）开发中暴露的问题。三条代码修复 + 一条文档一致性检查。

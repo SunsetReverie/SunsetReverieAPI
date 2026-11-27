@@ -1104,6 +1104,71 @@ PHP;
             $this->line('  ✓ JWT_SECRET 已配置');
         }
 
+        /*
+         * 时区：不只要「配得对」，还要「真的生效」。
+         *
+         * app.timezone 曾经只是写进配置、没有任何地方消费，导致 PHP 用
+         * php.ini 的 UTC，而数据库是 +08 —— 差 8 小时，业务上表现为
+         * 「刚发布的文章查不到」。这里比较运行时时区，能提前发现这类失联。
+         */
+        /*
+         * 只在**真的配了** APP_TIMEZONE 时才检查一致性。
+         *
+         * 没配时 Env::string 会返回默认值 Asia/Shanghai，但 config/app.php
+         * 可能压根不存在（比如极简项目），此时 applyTimezone() 无从下手，
+         * 报「运行时是 UTC」属于误报。
+         */
+        $timezone = Env::get('APP_TIMEZONE');
+        $runtimeTimezone = date_default_timezone_get();
+
+        if ($timezone === null || $timezone === '') {
+            $this->line(sprintf('  - APP_TIMEZONE 未配置（运行时 %s）', $runtimeTimezone));
+        } elseif (!in_array($timezone, timezone_identifiers_list(), true)) {
+            $this->line(sprintf('  ✗ APP_TIMEZONE=%s 不是合法时区名（例：Asia/Shanghai）', $timezone));
+            $errors++;
+        } elseif ($runtimeTimezone !== $timezone) {
+            $this->line(sprintf(
+                '  ✗ APP_TIMEZONE=%s 但运行时是 %s，说明 config/app.php 没加载或有时区覆盖',
+                $timezone,
+                $runtimeTimezone
+            ));
+            $errors++;
+        } else {
+            $this->line(sprintf('  ✓ APP_TIMEZONE=%s（已应用到 PHP 与数据库会话）', $timezone));
+        }
+
+        /*
+         * 注释污染的检测。
+         *
+         * `KEY=    # 说明文字` 这种写法在 beta.2.4 及之前会把注释当成值
+         * （解析器要求 # 前有空白，而值已被 trim）。表现是密钥看起来
+         * 「长度够」，能启动，但内容是可预测的中文文本。
+         *
+         * 解析器已修，但老项目的 .env 可能还是旧写法，所以这里兜一层。
+         */
+        $polluted = [];
+
+        foreach (['APP_KEY', 'JWT_SECRET', 'UPLOAD_SIGN_SECRET', 'MAIL_PASSWORD'] as $name) {
+            $value = Env::string($name, '');
+
+            if ($value === '') {
+                continue;
+            }
+
+            if (str_contains($value, '#') || preg_match('/[\x{4e00}-\x{9fa5}]/u', $value) === 1) {
+                $polluted[] = $name;
+            }
+        }
+
+        if ($polluted !== []) {
+            $this->line(sprintf(
+                '  ✗ %s 的值疑似被注释污染（形如 KEY=  # 说明）：%s',
+                implode('、', $polluted),
+                '请把注释移到上一行，值留空后重新生成'
+            ));
+            $errors++;
+        }
+
         // 5) 汇总
         $this->line('');
         $this->line(sprintf('结果：%d 个错误，%d 个提示', $errors, $warnings));

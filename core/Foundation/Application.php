@@ -71,7 +71,7 @@ use SunsetReverie\Validation\Validator;
 final class Application
 {
     /** 框架版本 */
-    public const VERSION = '1.0.0-beta.2.4';
+    public const VERSION = '1.0.0-beta.2.5';
 
     private static ?self $instance = null;
 
@@ -469,6 +469,32 @@ final class Application
      *
      * @return void
      */
+    /**
+     * 应用 `app.timezone` 到 PHP 运行时。
+     *
+     * 非法时区名回退 `UTC` 且不抛异常：时区配错不该让整个应用起不来。
+     * 想提前发现配错，跑 `php bin/sr env:check`（那里会校验并报错）。
+     *
+     * @return void
+     */
+    private function applyTimezone(): void
+    {
+        $timezone = (string) $this->config->get('app.timezone', '');
+
+        if ($timezone === '') {
+            return;
+        }
+
+        if (in_array($timezone, timezone_identifiers_list(), true)) {
+            date_default_timezone_set($timezone);
+
+            return;
+        }
+
+        // 配错时用 UTC，至少保证行为可预期（而不是沿用 php.ini 的随机默认值）
+        date_default_timezone_set('UTC');
+    }
+
     private function bootstrap(): void
     {
         // 项目依赖最先加载：配置文件里也可能用到第三方类
@@ -477,6 +503,17 @@ final class Application
         $this->loadEnvironment();
         $this->registerAppNamespace();
         $this->loadConfiguration();
+
+        /*
+         * 时区必须在配置加载之后、任何业务代码之前应用。
+         *
+         * 之前 app.timezone 只是被写进配置，没有一处消费它 ——
+         * php.ini 的默认值（通常 UTC）一直生效，于是 date('Y-m-d H:i:s')
+         * 和数据库的 NOW() 差 8 小时。表现是「刚发布的文章前台看不到」
+         * 这种极难定位的业务 bug。
+         */
+        $this->applyTimezone();
+
         $this->loadDomainRegistry();
 
         // 先绑定基础设施：路由文件里可能直接写 Route::get() / DB::table()

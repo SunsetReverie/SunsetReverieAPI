@@ -193,6 +193,41 @@ JWT_ENFORCE_VERSION=true
 
 **不开启时 `revokeAll()` 对已签发的 access token 无效**——这是 JWT 无状态的本性，
 不是 bug。不开的话就只能等 access 自然过期（2 小时内），或者把 ttl 调短。
+
+换句话说，**默认配置下 `revokeAll()` 是空操作**。真正依赖「改密即下线」的场景必须先开这个开关。
+:::
+
+### 版本号按守卫隔离
+
+版本号键形如：
+
+```text
+auth:ver:{守卫名}:{用户ID}
+```
+
+带上守卫名是必需的。管理员和普通用户是两套账号体系，id 都从 1 开始——
+如果键只有 `auth:ver:1`：
+
+```text
+改用户 1 的密码  →  管理员 1 的 Token 也一起失效
+```
+
+加上守卫后互不影响：
+
+```text
+auth:ver:admin:1    管理员 1
+auth:ver:web:1      用户 1
+```
+
+::: tip 多域项目要配合缓存共享
+版本号的缓存键默认会被加上域前缀（`sr:admin:auth:ver:web:1`）。
+如果两个域各自鉴权，需要跨域一致时用 shared store：
+
+```php
+// config/auth.php 的守卫如果分属不同域，建议让守卫走 shared 缓存
+```
+
+具体见[缓存 · 域隔离与跨域共享](./cache#域隔离与跨域共享)。
 :::
 
 ### 两种 Token 不能混用

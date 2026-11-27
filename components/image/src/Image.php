@@ -140,15 +140,18 @@ final class Image
     /**
      * 输出格式（转换）。
      *
-     * @param string $format jpeg / png / webp / gif
+     * @param string $format jpeg / png / webp / avif / gif
      * @return self 新实例
      */
     public function format(string $format): self
     {
         $format = strtolower($format) === 'jpg' ? 'jpeg' : strtolower($format);
 
-        if (!in_array($format, ['jpeg', 'png', 'webp', 'gif'], true)) {
-            throw new ImageException(sprintf('不支持的输出格式：%s（可用 jpeg / png / webp / gif）', $format), 422);
+        if (!in_array($format, ['jpeg', 'png', 'webp', 'avif', 'gif'], true)) {
+            throw new ImageException(
+                sprintf('不支持的输出格式：%s（可用 jpeg / png / webp / avif / gif）', $format),
+                422
+            );
         }
 
         $clone = clone $this;

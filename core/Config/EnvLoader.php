@@ -92,7 +92,26 @@ final class EnvLoader
             $raw = substr($raw, 0, (int) $m[0][1]);
         }
 
-        return self::expand(trim($raw));
+        $value = trim($raw);
+
+        /*
+         * `KEY=      # 只是注释` 这种写法：等号后全是空白再跟注释。
+         *
+         * 调用方传进来时已经 trim 过，所以 `#` 成了首字符，上面那条
+         * 「# 前需有空白」的正则匹配不到——整段注释会被当成值。
+         *
+         * 后果不止是难看：`.env.example` 里的 `APP_KEY=` / `JWT_SECRET=`
+         * 都是这个写法，照抄的人会拿到「中文注释文本」当密钥，长度看起来
+         * 够、能启动，但可预测且所有项目相同。
+         *
+         * 按 dotenv 的通用预期，首字符是 `#` 就视为空值。
+         * 真的需要以 # 开头的值，用引号括起来（`KEY="#abc"`）。
+         */
+        if ($value !== '' && $value[0] === '#') {
+            return '';
+        }
+
+        return self::expand($value);
     }
 
     /**

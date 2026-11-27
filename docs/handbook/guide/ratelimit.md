@@ -126,7 +126,7 @@ Route::post('/login', ...)->middleware(['throttle:5,60']);   // 路由级
 `ThrottleRequests` 的计数键默认是 `{ip}|{route}` —— 两个实例算**同一个 key**，
 于是每次请求计数 **+2**：配 5 次/分钟实际约 2.5 次就 429。
 
-::: tip 1.0.0-beta.2.4 起已修
+::: tip `beta.2.4` 起已修
 `MiddlewareResolver` 现在按中间件类去重，**同一个类只保留最后一次声明**。
 路由级的声明在列表后面，所以是「路由级覆盖域级」，不再双计数。
 

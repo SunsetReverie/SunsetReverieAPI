@@ -176,6 +176,8 @@ final class AuthManager
             (int) ($config['refresh_ttl'] ?? 2592000),
             (int) ($config['refresh_grace'] ?? 30),
             (bool) ($config['enforce_version'] ?? false),
+            // 版本号键要按守卫隔离，否则 id 相同的管理员与用户会互相踢下线
+            $name,
         );
     }
 

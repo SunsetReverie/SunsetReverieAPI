@@ -29,6 +29,7 @@ final class ImagickDriver implements ImageDriverInterface
         'jpeg' => 'image/jpeg',
         'png' => 'image/png',
         'webp' => 'image/webp',
+        'avif' => 'image/avif',
         'gif' => 'image/gif',
     ];
 
@@ -161,7 +162,7 @@ final class ImagickDriver implements ImageDriverInterface
                 height: $height,
                 mime: self::MIMES[$format] ?? 'application/octet-stream',
                 size: (int) (filesize($target) ?: 0),
-                quality: in_array($format, ['jpeg', 'webp'], true) ? $quality : -1,
+                quality: in_array($format, ['jpeg', 'webp', 'avif'], true) ? $quality : -1,
             );
         } catch (ImagickException $e) {
             throw new ImageException('图片处理失败：' . $e->getMessage(), 422);

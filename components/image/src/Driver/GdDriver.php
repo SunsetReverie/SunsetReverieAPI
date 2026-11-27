@@ -29,6 +29,7 @@ final class GdDriver implements ImageDriverInterface
         'jpeg' => 'image/jpeg',
         'png' => 'image/png',
         'webp' => 'image/webp',
+        'avif' => 'image/avif',
         'gif' => 'image/gif',
     ];
 
@@ -125,7 +126,7 @@ final class GdDriver implements ImageDriverInterface
             height: $height,
             mime: self::MIMES[$format] ?? 'application/octet-stream',
             size: (int) (filesize($target) ?: 0),
-            quality: in_array($format, ['jpeg', 'webp'], true) ? $quality : -1,
+            quality: in_array($format, ['jpeg', 'webp', 'avif'], true) ? $quality : -1,
         );
     }
 
@@ -433,6 +434,7 @@ final class GdDriver implements ImageDriverInterface
             'jpeg' => @imagecreatefromjpeg($path),
             'png' => @imagecreatefrompng($path),
             'webp' => @imagecreatefromwebp($path),
+            'avif' => function_exists('imagecreatefromavif') ? @imagecreatefromavif($path) : null,
             'gif' => @imagecreatefromgif($path),
             default => false,
         };
@@ -502,10 +504,25 @@ final class GdDriver implements ImageDriverInterface
      */
     private function encode(GdImage $image, string $target, string $format, int $quality): void
     {
+        /*
+         * AVIF 需要 GD 7.1+ 且编译时带上 libavif。
+         *
+         * 单独判断而不是靠 match 的 default 落到「编码失败」：
+         * 调用方需要能区分「环境不支持」（该回退 WebP）
+         * 和「写盘失败」（该重试）。
+         */
+        if ($format === 'avif' && !function_exists('imageavif')) {
+            throw new ImageException(
+                '当前 GD 不支持 AVIF（需 GD 7.1+ 且编译时启用 libavif），请改用 webp',
+                501
+            );
+        }
+
         $ok = match ($format) {
             'jpeg' => imagejpeg($image, $target, max(1, min(100, $quality))),
             'png' => imagepng($image, $target, $this->pngLevel($quality)),
             'webp' => imagewebp($image, $target, max(1, min(100, $quality))),
+            'avif' => imageavif($image, $target, max(1, min(100, $quality))),
             'gif' => imagegif($image, $target),
             default => false,
         };

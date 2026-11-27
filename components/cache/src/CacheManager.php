@@ -70,6 +70,23 @@ final class CacheManager
      * @return CacheStoreInterface 驱动实例
      * @throws CacheException 驱动不存在时抛出
      */
+    /**
+     * 取某个名称的版本号操作器。
+     *
+     * ```php
+     * $key = 'posts:all:' . Cache::version('posts')->current();
+     * Cache::version('posts')->bump();     // 发布文章后让旧 key 失效
+     * ```
+     *
+     * @param string $name 版本号名称
+     * @param string|null $storeName 用哪个存储（默认走 default）
+     * @return CacheVersion 版本号操作器
+     */
+    public function version(string $name, ?string $storeName = null): CacheVersion
+    {
+        return new CacheVersion($this->store($storeName));
+    }
+
     public function store(?string $name = null): CacheStoreInterface
     {
         $name ??= (string) ($this->config['default'] ?? 'file');
@@ -163,11 +180,28 @@ final class CacheManager
             return ($this->extensions[$driver])($config);
         }
 
-        // 键前缀：basePrefix + {domain}: ，四个域共用一份缓存也不会互相覆盖
+        /*
+         * 键前缀：basePrefix + {domain}: ，多个域共用一份缓存也不会互相覆盖。
+         *
+         * 但**隔离与共享是两种需求**，不能一刀切：
+         *
+         *   域内私有（默认）：rate limit 计数、captcha、表单去重
+         *   跨域共享：后台改数据后要让前台缓存的版本号失效
+         *
+         * 全部隔离会导致「后台发布、前台仍读旧缓存」；全部关闭又会让
+         * 不同域的同名键互相覆盖（比如管理员和用户 id 都是 1 时，
+         * auth:ver:1 会互相踩）。
+         *
+         * 所以支持 **store 级覆盖**：在 config/cache.php 里单独定义一个
+         * `isolate_by_domain => false` 的 store，需要跨域时显式用它：
+         *
+         *   Cache::store('shared')->increment('cache:ver:post');
+         */
         $prefix = (string) ($this->config['prefix'] ?? '');
         $domain = $this->domainContext?->name() ?? '';
+        $isolate = (bool) ($config['isolate_by_domain'] ?? $this->config['isolate_by_domain'] ?? true);
 
-        if ($domain !== '' && ($this->config['isolate_by_domain'] ?? true)) {
+        if ($domain !== '' && $isolate) {
             $prefix .= $domain . ':';
         }
 

@@ -54,6 +54,7 @@ final class JwtGuard
      * @param int $refreshTtl refresh token 有效期（秒）
      * @param int $refreshGrace 并发刷新的宽限期（秒），0 表示不启用
      * @param bool $enforceVersion 是否校验 token 版本号（开启后 user() 每次查缓存）
+     * @param string $guardName 守卫名，用于给版本号键加前缀
      */
     public function __construct(
         private readonly JwtCodec $codec,
@@ -65,7 +66,28 @@ final class JwtGuard
         private readonly int $refreshTtl = 2592000,
         private readonly int $refreshGrace = 30,
         private readonly bool $enforceVersion = false,
+        private readonly string $guardName = 'default',
     ) {
+    }
+
+    /**
+     * token 版本号的缓存键。
+     *
+     * 必须带守卫名。原因：管理员和普通用户是两套账号体系，
+     * id 都从 1 开始。如果键只有 `auth:ver:1`，改用户的密码会让
+     * 管理员 1 的 Token 一起失效（反之亦然）——这不是可接受的耦合。
+     *
+     * 加上守卫后：
+     *
+     *   auth:ver:admin:1    管理员 1
+     *   auth:ver:web:1      用户 1
+     *
+     * @param string $subject 主体标识
+     * @return string 缓存键
+     */
+    private function versionKey(string $subject): string
+    {
+        return self::VERSION_PREFIX . $this->guardName . ':' . $subject;
     }
 
     /**
@@ -222,7 +244,7 @@ final class JwtGuard
             return;
         }
 
-        $key = self::VERSION_PREFIX . $subject;
+        $key = $this->versionKey($subject);
 
         $current = $this->cacheStore()->get($key);
         $next = is_int($current) ? $current + 1 : 1;
@@ -480,7 +502,7 @@ final class JwtGuard
             return 0;
         }
 
-        $value = $this->cacheStore()->get(self::VERSION_PREFIX . $subject);
+        $value = $this->cacheStore()->get($this->versionKey($subject));
 
         return is_int($value) ? $value : 0;
     }

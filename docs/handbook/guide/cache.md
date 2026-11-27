@@ -59,6 +59,54 @@ Redis 不可达时**最多等 1.5 秒**，不会无界阻塞。
 
 **Redis 驱动下 `flush()` 只删前缀匹配的键**，不会清空整个库——这一点很重要，见下文。
 
+### 域隔离与跨域共享
+
+多域项目默认会给键加 `{域}:` 前缀：
+
+```text
+sr:admin:rate:...
+sr:web:rate:...
+```
+
+这是为了防止不同域的同名键互相覆盖。但它带来一个副作用：**后台写入、前台读不到**。
+
+典型症状：
+
+```php
+// 后台：发布文章后让列表缓存失效
+Cache::increment('cache:ver:post');        // 实际写到 sr:admin:cache:ver:post
+
+// 前台：读版本号拼 key
+$key = 'post:list:' . Cache::get('cache:ver:post', 1);   // 读的是 sr:web:cache:ver:post
+// → 永远拿到 1，缓存永远不失效
+```
+
+**解法不是关掉全局开关**（那会引入「管理员和用户 id 都是 1」这类冲突），
+而是让某个 store 单独声明不隔离：
+
+```php
+// config/cache.php
+'stores' => [
+    'shared' => [
+        'driver' => 'file',
+        'isolate_by_domain' => false,   // ← 这个 store 不加域前缀
+    ],
+],
+```
+
+然后显式用它：
+
+```php
+Cache::store('shared')->increment('cache:ver:post');
+```
+
+| 场景 | 用哪个 store |
+| --- | --- |
+| 限流计数、验证码、表单去重 | 默认 store（隔离） |
+| 缓存版本号、需要跨域一致的开关 | `shared`（不隔离） |
+
+`isolate_by_domain` 支持两层：store 级优先，没写则回退顶层的全局值（默认 `true`）。
+
 ## 基本操作
 
 ```php
@@ -148,6 +196,49 @@ Cache::store('array')->put('k', 'v');       // 测试用
 不传参数用 `default` 指定的驱动。
 
 配置了但没用的 store 不会被实例化（懒加载）。
+
+## 版本号：让一批缓存整体失效
+
+「数据变了就全部作废」的场景，用版本号拼进 key，比逐个 `forget` 简单：
+
+```php
+$version = Cache::version('posts')->current();      // 1
+
+$posts = Cache::remember("posts:all:{$version}", 300, fn () => $db->table('posts')->get());
+
+// 发布新文章后
+Cache::version('posts')->bump();                    // → 2，旧 key 自然不再被命中
+```
+
+### 为什么不直接用 `increment()`
+
+```php
+// ❌ 第一次失效是空操作
+$v = Cache::increment('cache:ver:posts');   // 键不存在 → 从 0 变 1
+$key = 'posts:all:' . Cache::get('cache:ver:posts', 1);   // 默认值也是 1
+// → 拼出来的 key 和之前一样，缓存没失效
+```
+
+`increment()` 在键不存在时返回 1，而读取侧的默认值通常也写 1，两者撞车。
+表现是「改了数据要等 TTL 到期才更新」，第二次变更才正常——很容易被当成偶发问题。
+
+`Cache::version()` 的做法是**读的时候顺便初始化**，所以首次 `bump()` 就能从 1 变到 2。
+
+| 方法 | 行为 |
+| --- | --- |
+| `current($name)` | 读版本，不存在时**初始化为 1 并写入** |
+| `bump($name, $step = 1)` | 递增并返回新值（首次返回 2） |
+| `reset($name)` | 重置为 1（仅测试/迁移用） |
+
+```php
+// 走 shared store（多域共享版本号）
+Cache::version('posts', 'shared')->bump();
+```
+
+::: tip 版本号永不过期
+内部用 `ttl = 0` 写入。版本号一旦过期就会回到初始值，
+等于让所有旧缓存「复活」——那正是要避免的。
+:::
 
 ## 已知的坑
 

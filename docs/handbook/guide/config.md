@@ -85,7 +85,22 @@ php bin/sr key:generate
 | `APP_ENV` | `local` | `local` / `test` / `staging` / `production` |
 | `APP_DEBUG` | `false` | 出错时是否输出堆栈。**生产必须 false** |
 | `APP_KEY` | 空 | 加密密钥，`key:generate` 生成 |
-| `APP_TIMEZONE` | `Asia/Shanghai` | 时区 |
+| `APP_TIMEZONE` | `Asia/Shanghai` | 时区。启动时应用到 PHP 运行时，并在建立数据库连接时同步会话时区 |
+
+
+::: warning 时区必须两端一致
+`APP_TIMEZONE` 会同时影响两个地方：
+
+| 位置 | 怎么应用 |
+| --- | --- |
+| PHP 运行时 | 启动时 `date_default_timezone_set()` |
+| 数据库会话 | MySQL 用偏移量 `SET time_zone = '+08:00'`；PostgreSQL 用 `SET TIME ZONE 'Asia/Shanghai'`；SQLite 无此概念 |
+
+两边不一致的后果很隐蔽：`date('Y-m-d H:i:s')` 与数据库 `NOW()` 差几小时，
+于是「刚发布的文章前台查不到」——不会报错，只能靠业务现象反推。
+
+非法时区名会**回退 UTC**（不让应用起不来），`php bin/sr env:check` 会报出来。
+:::
 
 ::: danger `APP_DEBUG=true` 在生产会泄露堆栈与配置
 `env:check` 会检查这一项。上线前确认是 `false`。

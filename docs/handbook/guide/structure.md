@@ -418,6 +418,96 @@ final class AppServiceProvider extends ServiceProvider
 
 没有 `make:provider` 命令，手写即可。
 
+## 启动时序（决定 Provider 能做什么）
+
+`Application::boot()` 内部的执行顺序是固定的：
+
+```text
+Application::boot($basePath)
+  ├─ 1. loadVendorDependencies()   vendor/autoload.php
+  ├─ 2. loadEnvironment()          .env 读入，Env / $_ENV 就绪
+  ├─ 3. registerAppNamespace()     app/ 的 PSR-4 注册
+  ├─ 4. loadConfiguration()        config/*.php 读入，Config 就绪
+  ├─ 5. applyTimezone()            app.timezone 应用到 PHP
+  ├─ 6. loadDomainRegistry()       域的注册表
+  ├─ 7. 容器绑定                    Config / Router / DomainContext …
+  ├─ 8. Facade::setContainer()     门面可用
+  ├─ 9. registerProviders()        ★ 你的 register() 在这一步
+  ├─ 10. loadRoutes()              routes/*.php 执行
+  └─ 11. resolveGlobalMiddleware()
+
+public/index.php 再调用：
+Application::handleRequest()
+  └─ 12. Request::capture()        ★ 请求头到这里才被读取
+```
+
+三条可以直接用的事实：
+
+| 事实 | 用途 |
+| --- | --- |
+| `register()` 早于 `loadRoutes()` | 可以注册路由宏、动态定义路由前的东西 |
+| **`register()` 早于 `Request::capture()`** | **可以预处理请求头**（见下） |
+| `boot()` 里 `config` / `Env` 已就绪 | 可以读配置做启动期校验 |
+
+::: tip `register()` 和 `boot()` 的区别
+两个都在 `registerProviders()` 里执行，顺序是：**所有 Provider 的 `register()` 先跑完，再统一跑 `boot()`**。
+
+所以 `register()` 里不要假设别的 Provider 已经注册完——`boot()` 才是「大家都准备好了」。
+:::
+
+## Provider 的另一半用途：请求预处理
+
+文档过去把 Provider 定位成「依赖装配」，实际上因为**它早于请求捕获**，还能做请求预处理。
+
+最典型的场景：**把 HttpOnly Cookie 里的 token 变成 Authorization 头**。
+
+框架的 JWT 守卫只认 `Authorization: Bearer xxx`，而 Web 端为了防 XSS 必须把 token 放 HttpOnly Cookie——两者天然冲突。
+
+由于 `register()` 早于 `Request::capture()`，在 Provider 里补一个 `$_SERVER` 键，**就等于给本次请求加了头**，不用改框架任何文件：
+
+```php
+final class AuthCookieServiceProvider extends ServiceProvider
+{
+    public function register(): void
+    {
+        // CLI 没有请求上下文
+        if (PHP_SAPI === 'cli') {
+            return;
+        }
+
+        // 已经带了 Authorization 就不覆盖（比如 App 端走 Bearer）
+        if (isset($_SERVER['HTTP_AUTHORIZATION']) && $_SERVER['HTTP_AUTHORIZATION'] !== '') {
+            return;
+        }
+
+        $token = $_COOKIE['access_token'] ?? '';
+
+        if ($token !== '') {
+            $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . $token;
+        }
+    }
+}
+```
+
+::: warning 这是在「预订」请求，不是在「处理」请求
+`$_SERVER` 是 PHP 的全局变量，`Request::capture()` 从里面读头。所以这个写法的效果是
+「让即将被捕获的请求带上头」，而不是「修改一个已经存在的 Request 对象」。
+
+它的可行性依赖「`register()` 早于 `capture()`」这个顺序——目前是框架的既定行为，
+但如果你要写生产代码，建议加一层判断以防顺序变化：
+
+```php
+if (!isset($_SERVER['HTTP_AUTHORIZATION'])) {
+    // 兜底：顺序变了也不会静默失效
+}
+```
+:::
+
+框架暂时没有提供 `Request::withHeader()` 这类公开 API 来做这件事，
+所以操作 `$_SERVER` 是目前唯一可行的手段。将来若加上（或让 JWT 守卫支持从 Cookie 取 token），
+这段桥接就可以删掉。
+
+
 ---
 
 # 该放哪：决策路径

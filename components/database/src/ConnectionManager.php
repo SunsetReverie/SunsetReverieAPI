@@ -147,7 +147,7 @@ final class ConnectionManager
         }
 
         try {
-            return new PDO(
+            $pdo = new PDO(
                 $dsn,
                 isset($config['username']) ? (string) $config['username'] : null,
                 isset($config['password']) ? (string) $config['password'] : null,
@@ -159,6 +159,96 @@ final class ConnectionManager
                 $e
             );
         }
+
+        /*
+         * 会话时区必须和 PHP 侧一致。
+         *
+         * 不同步的后果：PHP 的 date('Y-m-d H:i:s') 与数据库的 NOW() 差几小时，
+         * 于是「刚写入的记录查不到」（比如 where('published_at', '<=', date(...))）。
+         * 这种偏差不会报错，只能靠业务现象反推，极难定位。
+         */
+        $this->applySessionTimezone($pdo, $driver, $config);
+
+        return $pdo;
+    }
+
+    /**
+     * 把 PHP 当前时区应用到数据库会话。
+     *
+     * 三种驱动的处理：
+     *
+     * - SQLite：没有会话时区概念，跳过
+     * - MySQL：用偏移量（`+08:00`）。不用时区名是因为它依赖
+     *   `mysql.time_zone_name` 表被导入，很多托管环境没导
+     * - PostgreSQL：用时区名，它原生支持 `Asia/Shanghai` 这类标识
+     *
+     * 失败只吞掉不抛：时区设置不上不该让整个请求挂掉，
+     * 但会让 PHP 与 DB 的时钟再次错位——所以用了 error_log，
+     * 至少在日志里能查到。
+     *
+     * @param PDO $pdo 已建立的连接
+     * @param string $driver 驱动名
+     * @param array<string, mixed> $config 连接配置（可用 timezone 覆盖）
+     * @return void
+     */
+    private function applySessionTimezone(PDO $pdo, string $driver, array $config): void
+    {
+        if ($driver === 'sqlite') {
+            return;
+        }
+
+        $timezone = (string) ($config['timezone'] ?? date_default_timezone_get());
+
+        if ($timezone === '') {
+            return;
+        }
+
+        if ($driver === 'mysql') {
+            $sql = sprintf('SET time_zone = %s', $pdo->quote(self::toOffset($timezone)));
+        } elseif ($driver === 'pgsql') {
+            $sql = sprintf('SET TIME ZONE %s', $pdo->quote($timezone));
+        } else {
+            return;
+        }
+
+        try {
+            $pdo->exec($sql);
+        } catch (\PDOException $e) {
+            error_log(sprintf(
+                '[sunsetreverie] 数据库会话时区设置失败（%s / %s）：%s',
+                $driver,
+                $timezone,
+                $e->getMessage()
+            ));
+        }
+    }
+
+    /**
+     * 把时区名转成 MySQL 认的偏移量写法（`+08:00`）。
+     *
+     * 按「当下这个时刻」算偏移——所以有夏令时的时区会得到当季的值。
+     * MySQL 的会话时区本身不支持夏令时切换，这里只能取当前快照。
+     *
+     * @param string $timezone 时区名（Asia/Shanghai）或偏移量（+08:00）
+     * @return string 形如 `+08:00`
+     */
+    private static function toOffset(string $timezone): string
+    {
+        // 已经是偏移量就直接用，避免 DateTimeZone 解析失败
+        if (preg_match('/^[+-]\d{2}:\d{2}$/', $timezone) === 1) {
+            return $timezone;
+        }
+
+        try {
+            $offset = (new \DateTimeImmutable('now', new \DateTimeZone($timezone)))->getOffset();
+        } catch (\Exception) {
+            return '+00:00';
+        }
+
+        $sign = $offset < 0 ? '-' : '+';
+        $abs = abs($offset);
+
+        return sprintf('%s%02d:%02d', $sign, intdiv($abs, 3600), intdiv($abs % 3600, 60));
     }
 
     /**

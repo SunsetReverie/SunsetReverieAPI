@@ -13,6 +13,7 @@ use SunsetReverie\Support\Facade;
  * 未定义的方法会转发到**默认驱动**（见 CacheManager::__call），
  * 因此 `Cache::get()` 与 `Cache::store('redis')->get()` 都能用。
  *
+ * @method static \SunsetReverie\Cache\CacheVersion version(string $name, ?string $storeName = null)
  * @method static \SunsetReverie\Cache\CacheStoreInterface store(?string $name = null)
  * @method static mixed get(string $key, mixed $default = null)
  * @method static bool put(string $key, mixed $value, ?int $ttl = null)
