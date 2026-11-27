@@ -1442,8 +1442,11 @@ PHP;
      * queue:work：消费队列。
      *
      * 两种模式：
-     * - `--once`：处理到队列为空就退出，适合 cron 驱动（每分钟跑一次）
-     * - 不带 `--once`：常驻循环，适合 supervisor 守护
+     * - `--drain`：处理到队列为空就退出，适合 cron 驱动（每分钟跑一次）
+     * - 不带 `--drain`：常驻循环，适合 supervisor 守护
+     *
+     * `--once` 是 `--drain` 的旧名，行为完全相同（一直处理到空，
+     * 不是「处理一个」）。新脚本请用 `--drain`。
      *
      * @param list<string> $args 参数
      * @return int 退出码
@@ -1451,7 +1454,21 @@ PHP;
     private function queueWork(array $args): int
     {
         $queue = $this->optionValue($args, 'queue', '') ?: $this->app->queue()->defaultQueue();
-        $once = in_array('--once', $args, true);
+
+        /*
+         * `--drain` 是 `--once` 的新名字，两个都认。
+         *
+         * 为什么改名：`--once` 的直觉是「处理一次」，而实际行为是
+         * 「一直处理到队列空」——Laravel 的 `--once` 就是只处理一个，
+         * 从那边过来的人几乎必然误解。
+         *
+         * 误解的代价不小：部署脚本里写 `--once` 想验证跑一个，
+         * 队列里有十万个任务就会卡几小时；队列任务通常有副作用
+         * （发邮件、删文件、调第三方），误触发会真的执行。
+         *
+         * 保留 `--once` 是为了不破坏已有脚本（cron 里常用）。
+         */
+        $drain = in_array('--drain', $args, true) || in_array('--once', $args, true);
         $max = (int) ($this->optionValue($args, 'max', '0') ?: 0);
 
         $driver = $this->queueDriver();
@@ -1462,7 +1479,7 @@ PHP;
 
         $worker = new \SunsetReverie\Queue\Worker($driver, $queue);
 
-        if ($once) {
+        if ($drain) {
             $log = $worker->workUntilEmpty($max);
 
             if ($log === []) {
@@ -1951,7 +1968,7 @@ PHP;
         $this->line('  route:mode    切换路由模式（single|directory，--dry-run）');
         $this->line('  schedule:run  执行到期任务（cron 每分钟调一次）');
         $this->line('  schedule:list 列出定时任务与下次执行');
-        $this->line('  queue:work    消费队列（--once 处理到空，--max=N）');
+        $this->line('  queue:work    消费队列（--drain 处理到空并退出，--max=N 限制个数）');
         $this->line('  queue:size    队列长度');
         $this->line('  queue:clear   清空队列（不含死信）');
         $this->line('  queue:failed  查看死信');

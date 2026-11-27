@@ -200,11 +200,25 @@ $this->queue->push(new ExportJob(...), 0, 'export');
 
 ```bash
 php bin/sr queue:work              # 常驻，直到手动停止
-php bin/sr queue:work --once       # 处理到队列空就退出（调试用）
+php bin/sr queue:work --drain      # 处理到队列空就退出（cron / 调试）
 php bin/sr queue:work --max=100    # 处理 100 个后退出
 php bin/sr queue:size              # 队列长度
 php bin/sr queue:clear             # 清空（不含死信）
 ```
+
+::: warning `--once` 是旧名，行为与 `--drain` 一样
+`--once` **不是**「处理一个」，而是「一直处理到队列空」。
+
+这个名字容易误解——Laravel 的 `queue:work --once` 确实是只处理一个任务，
+从那边过来的人几乎必然按那个直觉用。
+
+误解的代价：在部署脚本里写 `--once` 想「跑一个验证一下」，
+队列里有十万个任务就会卡几小时；任务通常带副作用
+（发邮件、删文件、调第三方 API），误触发会真的执行。
+
+现在两个名字都认（旧脚本不用改），新脚本请用 `--drain`。
+只想处理一个任务用 `--max=1`。
+:::
 
 对应 `Worker` 的三个方法：
 
@@ -219,7 +233,7 @@ php bin/sr queue:clear             # 清空（不含死信）
 | 命令 | 调的方法 |
 | --- | --- |
 | `queue:work` | `work()`——常驻，Ctrl+C 退出 |
-| `queue:work --once` | `workUntilEmpty()`——**处理完队列里所有任务再退出** |
+| `queue:work --drain` | `workUntilEmpty()`——**处理完队列里所有任务再退出**（`--once` 是旧名） |
 | `queue:work --max=N` | 两种模式下都限制最多处理 N 个 |
 
 ## 重试与退避

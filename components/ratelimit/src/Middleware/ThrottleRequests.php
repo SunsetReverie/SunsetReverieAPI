@@ -151,18 +151,145 @@ final class ThrottleRequests implements MiddlewareInterface, HasParameters
      * 构造限流键。
      *
      * @param Request $request 当前请求
-     * @param array<string, mixed> $rule 规则（by: ip / route / global）
+     * 支持两种写法。
+     *
+     * **字符串**（兼容旧配置，语义不变）
+     *
+     * | 值 | 计数键 | 含义 |
+     * | --- | --- | --- |
+     * | `ip`（默认） | `{ip}\|{route}` | 每个 IP 每个路由独立配额 |
+     * | `route` | `{route}` | 整个路由全局共享 |
+     * | `global` | `global` | 全站一个计数器 |
+     *
+     * **数组**（组合多个维度，本版新增）
+     *
+     * ```php
+     * 'by' => ['ip'],                 // 纯 IP，不分路由
+     * 'by' => ['user'],               // 按登录用户
+     * 'by' => ['user', 'route'],      // 每个用户每个路由
+     * 'by' => ['header:X-Api-Key'],   // 按自定义头
+     * ```
+     *
+     * 可用维度：`ip` / `route` / `global` / `user` / `header:名字`。
+     *
+     * @param Request $request 当前请求
+     * @param array<string, mixed> $rule 规则（by: 字符串或数组）
      * @return string 限流键
      */
     private function resolveKey(Request $request, array $rule): string
     {
-        $route = (string) $request->attribute('route.name', '')
-            ?: $request->method . ':' . $request->path;
+        /** @var mixed $by */
+        $by = $rule['by'] ?? $this->config->get('ratelimit.by', 'ip');
 
-        return match ((string) ($rule['by'] ?? $this->config->get('ratelimit.by', 'ip'))) {
-            'route' => $route,
+        // 字符串：旧写法的语义不能变（`ip` 是 ip|route，已写进文档）
+        if (!is_array($by)) {
+            return $this->resolveLegacyKey($request, (string) $by);
+        }
+
+        $parts = [];
+
+        foreach ($by as $dimension) {
+            if (!is_string($dimension) || $dimension === '') {
+                continue;
+            }
+
+            $parts[] = $this->resolveDimension($request, $dimension);
+        }
+
+        // 空数组是配置错误，退回默认行为而不是抛异常（限流不该让请求挂掉）
+        return $parts === []
+            ? $this->resolveLegacyKey($request, 'ip')
+            : implode('|', $parts);
+    }
+
+    /**
+     * 旧写法（字符串）的限流键。
+     *
+     * `ip` 的语义是「IP + 路由」，不是「纯 IP」——这一点已在
+     * ratelimit.md 的表格里写明，改了会影响所有现网配置。
+     * 要纯 IP 请用 `['ip']`。
+     *
+     * @param Request $request 当前请求
+     * @param string $by 维度名
+     * @return string 限流键
+     */
+    private function resolveLegacyKey(Request $request, string $by): string
+    {
+        return match ($by) {
+            'route' => $this->resolveDimension($request, 'route'),
             'global' => 'global',
-            default => $request->ip() . '|' . $route,
+            default => $this->resolveDimension($request, 'ip') . '|' . $this->resolveDimension($request, 'route'),
         };
+    }
+
+    /**
+     * 解析单个维度。
+     *
+     * @param Request $request 当前请求
+     * @param string $dimension 维度名（ip / route / global / user / header:名字）
+     * @return string 该维度的取值
+     */
+    private function resolveDimension(Request $request, string $dimension): string
+    {
+        // 自定义头：按 API Key、租户 ID 之类限流时用
+        if (str_starts_with($dimension, 'header:')) {
+            $name = trim(substr($dimension, strlen('header:')));
+
+            if ($name === '') {
+                return 'none';
+            }
+
+            $value = (string) ($request->header($name) ?? '');
+
+            // 头缺失时统一成 none，否则每个无头请求会各算一份
+            return $value !== '' ? $value : 'none';
+        }
+
+        return match ($dimension) {
+            'ip' => $request->ip(),
+            'route' => $this->routeNameOf($request),
+            'global' => 'global',
+            'user' => $this->userIdOf($request),
+            // 拼错的维度名不该让请求挂掉，退回固定值（等于共享配额）
+            default => 'unknown',
+        };
+    }
+
+    /**
+     * 路由名；未命名路由退回 `方法:路径`。
+     *
+     * @param Request $request 当前请求
+     * @return string 路由标识
+     */
+    private function routeNameOf(Request $request): string
+    {
+        return (string) $request->attribute('route.name', '')
+            ?: $request->method . ':' . $request->path;
+    }
+
+    /**
+     * 登录用户 ID；未登录统一成 anon。
+     *
+     * 未登录不能各算一份——那等于没限制（换个 IP 就绕过）。
+     * 统一成 anon 后所有匿名请求共享一个配额，需要更细的控制时
+     * 应该配合 ip 维度：`'by' => ['user', 'ip']`。
+     *
+     * 依赖认证中间件先执行（把用户挂到 `auth.user` 属性上）。
+     * 顺序错了不会报错，只是所有人都会算作 anon。
+     *
+     * @param Request $request 当前请求
+     * @return string 用户标识
+     */
+    private function userIdOf(Request $request): string
+    {
+        $user = $request->attribute('auth.user');
+
+        if (!is_object($user)) {
+            return 'anon';
+        }
+
+        $id = $user->id ?? null;
+
+        return $id === null || $id === '' ? 'anon' : (string) $id;
     }
 }
