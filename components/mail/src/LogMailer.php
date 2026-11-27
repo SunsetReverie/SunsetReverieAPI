@@ -31,6 +31,7 @@ final class LogMailer implements MailerInterface
         $this->log->channel()->info('邮件（未实际发送）', [
             'to' => $message->to,
             'subject' => $message->subject,
+            'reply_to' => $message->replyTo,
             'text' => $message->plainText(),
         ]);
     }

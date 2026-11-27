@@ -28,6 +28,7 @@ final class Request
      * @param array<string, mixed> $query 查询参数
      * @param array<string, mixed> $post 表单参数
      * @param array<string, mixed> $files 上传文件（$_FILES 结构）
+     * @param array<string, mixed> $cookies cookie（$_COOKIE 结构）
      * @param string $rawBody 原始请求体
      * @param string $requestId 请求追踪 ID
      * @param string $ip 客户端 IP
@@ -41,6 +42,7 @@ final class Request
         /** @var array<string, mixed> 表单数据 */
         private readonly array $post,
         private readonly array $files,
+        private readonly array $cookies,
         private readonly string $rawBody,
         public readonly string $requestId,
         public readonly string $ip,
@@ -90,6 +92,7 @@ final class Request
             query: $_GET,
             post: $_POST,
             files: $_FILES,
+            cookies: $_COOKIE,
             rawBody: (string) file_get_contents('php://input'),
             requestId: $requestId,
             ip: (string) ($server['REMOTE_ADDR'] ?? '0.0.0.0'),
@@ -107,6 +110,7 @@ final class Request
      * @param string $rawBody 原始请求体
      * @param array<string, string> $headers 请求头
      * @param array<string, mixed> $files 上传文件
+     * @param array<string, mixed> $cookies cookie
      * @return self 请求实例
      */
     public static function create(
@@ -116,6 +120,7 @@ final class Request
         string $rawBody = '',
         array $headers = [],
         array $files = [],
+        array $cookies = [],
     ): self {
         return new self(
             method: strtoupper($method),
@@ -123,6 +128,7 @@ final class Request
             query: $query,
             post: [],
             files: $files,
+            cookies: $cookies,
             rawBody: $rawBody,
             requestId: Str::uuid7(),
             ip: '127.0.0.1',
@@ -321,6 +327,34 @@ final class Request
      * @param string $key 字段名
      * @return bool 存在返回 true
      */
+    /**
+     * 读单个 cookie。
+     *
+     * 为什么要有这个：HttpOnly Cookie 是 Web 端存 token 的标准做法
+     * （JS 读不到，防 XSS 窃取），而 JWT 守卫默认只认 Authorization 头。
+     * 守卫支持从 cookie 取 token 后，就需要这里能读到。
+     *
+     * @param string $name cookie 名
+     * @param string|null $default 不存在时的返回值
+     * @return string|null 值
+     */
+    public function cookie(string $name, ?string $default = null): ?string
+    {
+        $value = $this->cookies[$name] ?? null;
+
+        return is_string($value) ? $value : $default;
+    }
+
+    /**
+     * 全部 cookie。
+     *
+     * @return array<string, mixed> cookie 数组
+     */
+    public function cookies(): array
+    {
+        return $this->cookies;
+    }
+
     public function hasFile(string $key): bool
     {
         $file = $this->files[$key] ?? null;

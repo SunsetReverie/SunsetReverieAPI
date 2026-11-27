@@ -178,6 +178,9 @@ final class AuthManager
             (bool) ($config['enforce_version'] ?? false),
             // 版本号键要按守卫隔离，否则 id 相同的管理员与用户会互相踢下线
             $name,
+            // token 来源：Web 端用 HttpOnly Cookie 时配 cookie 或 auto
+            (string) ($config['token_source'] ?? 'header'),
+            (string) ($config['cookie_name'] ?? 'access_token'),
         );
     }
 

@@ -197,6 +197,62 @@ JWT_ENFORCE_VERSION=true
 换句话说，**默认配置下 `revokeAll()` 是空操作**。真正依赖「改密即下线」的场景必须先开这个开关。
 :::
 
+### token 从哪取：header / cookie / auto
+
+```php
+// config/auth.php
+'guards' => [
+    'web' => [
+        'driver' => 'jwt',
+        'token_source' => 'cookie',        // header（默认）/ cookie / auto
+        'cookie_name' => 'access_token',   // 默认 access_token
+    ],
+],
+```
+
+| `token_source` | 行为 |
+| --- | --- |
+| `header`（默认） | 只认 `Authorization: Bearer xxx` |
+| `cookie` | 只从 cookie 取 |
+| `auto` | 先看 header，没有再退到 cookie |
+
+**为什么需要这个**：Web 端为了防 XSS，token 必须放 `HttpOnly` cookie
+（JS 读不到），而移动端 / 第三方调用走 Authorization 头。
+
+以前只认头，于是每个 Web 项目都得写个 Provider 把 cookie 塞进
+`$_SERVER['HTTP_AUTHORIZATION']` —— 那是「预订请求」的绕路做法，
+现在一个配置项解决。
+
+::: tip 从 Provider 桥接迁移过来
+之前那种写法可以删了：
+
+```php
+// ❌ 不再需要
+if (!isset($_SERVER['HTTP_AUTHORIZATION'])) {
+    $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ' . ($_COOKIE['access_token'] ?? '');
+}
+```
+
+改成守卫配置即可，行为等价且更明确。
+:::
+
+### 多守卫的 TTL 是分开配的
+
+```ini
+# 框架自带的 jwt 守卫
+JWT_TTL=7200
+JWT_REFRESH_TTL=2592000
+
+# 项目新增的 web 守卫（config/auth.php 里定义的）
+JWT_WEB_TTL=1800
+JWT_WEB_REFRESH_TTL=604800
+```
+
+**改 `JWT_TTL` 不会影响 `web` 守卫**——它在 `config/auth.php` 里读的是自己的键。
+
+`AUTH_GUARD` 只决定 `Auth::*` 无参调用时用哪个守卫，
+**不影响路由上的 `auth` 中间件**（那个按域解析）。
+
 ### 版本号按守卫隔离
 
 版本号键形如：

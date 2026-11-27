@@ -17,13 +17,15 @@ final class Message
      * @param string $html HTML 正文
      * @param string $text 纯文本正文（留空时从 HTML 粗略剥离）
      * @param string $toName 收件人显示名
-     */
+          * @param string $replyTo 回复地址（空则用 From）
+*/
     public function __construct(
         public readonly string $to,
         public readonly string $subject,
         public readonly string $html,
         public readonly string $text = '',
         public readonly string $toName = '',
+        public readonly string $replyTo = '',
     ) {
     }
 

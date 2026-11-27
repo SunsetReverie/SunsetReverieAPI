@@ -54,27 +54,75 @@ final class MailManager
             throw new MailException(sprintf('未配置邮件发送器 [%s]，请在 config/mail.php 中定义', $name));
         }
 
-        $this->mailers[$name] = match ((string) ($mailerConfig['driver'] ?? 'log')) {
+        $this->mailers[$name] = $this->buildMailer($mailerConfig);
+
+        return $this->mailers[$name];
+    }
+
+    /**
+     * 用**运行时配置**构造一个发送器（不入缓存，不改单例）。
+     *
+     * 解决什么问题：SMTP 参数存在数据库里（后台「系统设置 → 邮件」）时，
+     * 只靠 config/mail.php 的静态配置发不了信。之前只能绕过 MailManager
+     * 直接 `new SmtpMailer(...)`，等于把驱动细节复制到业务层。
+     *
+     * ```php
+     * $settings = $db->table('settings')->where('key', 'sys_mail')->first();
+     *
+     * $mailer = Mail::withConfig([
+     *     'driver' => 'smtp',
+     *     'host' => $settings['host'],
+     *     'port' => (int) $settings['port'],
+     *     'encryption' => $settings['encryption'],   // 空 / tls / ssl
+     *     'username' => $settings['username'],
+     *     'password' => $settings['password'],
+     *     'from' => $settings['from'],
+     *     'from_name' => $settings['from_name'],
+     * ]);
+     *
+     * $mailer->send(new Message(...));
+     * ```
+     *
+     * 为什么不缓存：配置来自数据库，可能随时改。缓存起来会让「改了设置不生效」，
+     * 而那正是后台设置页最容易让人困惑的地方。
+     *
+     * @param array<string, mixed> $config 与 config/mail.php 里 mailers.* 同结构
+     * @return MailerInterface 发送器
+     * @throws MailException 驱动不支持时抛出
+     */
+    public function withConfig(array $config): MailerInterface
+    {
+        return $this->buildMailer($config);
+    }
+
+    /**
+     * 按配置构造发送器实例。
+     *
+     * @param array<string, mixed> $config 发送器配置
+     * @return MailerInterface 发送器
+     * @throws MailException 驱动不支持时抛出
+     */
+    private function buildMailer(array $config): MailerInterface
+    {
+        return match ((string) ($config['driver'] ?? 'log')) {
             'log' => new LogMailer($this->log),
             'smtp' => new SmtpMailer(
-                host: (string) ($mailerConfig['host'] ?? '127.0.0.1'),
-                port: (int) ($mailerConfig['port'] ?? 25),
-                username: (string) ($mailerConfig['username'] ?? ''),
-                password: (string) ($mailerConfig['password'] ?? ''),
-                from: (string) ($mailerConfig['from'] ?? 'noreply@example.com'),
-                fromName: (string) ($mailerConfig['from_name'] ?? ''),
-                timeout: (int) ($mailerConfig['timeout'] ?? 10),
+                host: (string) ($config['host'] ?? '127.0.0.1'),
+                port: (int) ($config['port'] ?? 25),
+                username: (string) ($config['username'] ?? ''),
+                password: (string) ($config['password'] ?? ''),
+                from: (string) ($config['from'] ?? 'noreply@example.com'),
+                fromName: (string) ($config['from_name'] ?? ''),
+                timeout: (int) ($config['timeout'] ?? 10),
                 // null / 'ssl'（465）/ 'tls'（587）；空字符串归一成 null
-                encryption: $this->normalizeEncryption($mailerConfig['encryption'] ?? null),
-                verifyPeer: (bool) ($mailerConfig['verify_peer'] ?? true),
+                encryption: $this->normalizeEncryption($config['encryption'] ?? null),
+                verifyPeer: (bool) ($config['verify_peer'] ?? true),
             ),
             default => throw new MailException(sprintf(
                 '不支持的邮件驱动 [%s]，可用：log / smtp',
-                (string) ($mailerConfig['driver'] ?? '')
+                (string) ($config['driver'] ?? '')
             )),
         };
-
-        return $this->mailers[$name];
     }
 
     /**

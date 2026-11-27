@@ -55,6 +55,8 @@ final class JwtGuard
      * @param int $refreshGrace 并发刷新的宽限期（秒），0 表示不启用
      * @param bool $enforceVersion 是否校验 token 版本号（开启后 user() 每次查缓存）
      * @param string $guardName 守卫名，用于给版本号键加前缀
+     * @param string $tokenSource token 来源：header / cookie / auto
+     * @param string $cookieName 从 cookie 取时的 cookie 名
      */
     public function __construct(
         private readonly JwtCodec $codec,
@@ -67,6 +69,8 @@ final class JwtGuard
         private readonly int $refreshGrace = 30,
         private readonly bool $enforceVersion = false,
         private readonly string $guardName = 'default',
+        private readonly string $tokenSource = 'header',
+        private readonly string $cookieName = 'access_token',
     ) {
     }
 
@@ -611,6 +615,44 @@ final class JwtGuard
      * @return string|null Token
      */
     private function extractToken(Request $request): ?string
+    {
+        /*
+         * token 来源可配。
+         *
+         * 为什么需要：Web 端为了防 XSS，token 必须放 HttpOnly Cookie
+         * （JS 读不到），而移动端 / 第三方调用通常走 Authorization 头。
+         * 之前只认头，于是每个 Web 项目都得写个 Provider 去把 cookie
+         * 塞进 $_SERVER['HTTP_AUTHORIZATION'] —— 那是「预订请求」的
+         * 绕路做法，现在有正经配置了。
+         *
+         *   header（默认）：只认 Authorization: Bearer xxx
+         *   cookie        ：只认 cookie
+         *   auto          ：先看头，没有再退到 cookie
+         */
+        if ($this->tokenSource !== 'cookie') {
+            $fromHeader = $this->tokenFromHeader($request);
+
+            if ($fromHeader !== null) {
+                return $fromHeader;
+            }
+        }
+
+        if ($this->tokenSource !== 'header') {
+            $fromCookie = $request->cookie($this->cookieName);
+
+            return $fromCookie !== null && $fromCookie !== '' ? $fromCookie : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * 从 Authorization 头取 token。
+     *
+     * @param Request $request 当前请求
+     * @return string|null Token
+     */
+    private function tokenFromHeader(Request $request): ?string
     {
         $header = (string) $request->header('authorization', '');
 

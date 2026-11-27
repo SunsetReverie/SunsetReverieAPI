@@ -56,7 +56,7 @@ final class NotifyService
 Application::getInstance()->mail()->send($message);
 ```
 
-### `Message` 的五个字段
+### `Message` 的六个字段
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
@@ -65,12 +65,38 @@ Application::getInstance()->mail()->send($message);
 | `html` | ✅ | HTML 正文 |
 | `text` | — | 纯文本正文，留空则从 HTML 剥离标签 |
 | `toName` | — | 收件人显示名 |
+| `replyTo` | — | 回复地址，留空则客户端用 `From` |
 
-::: danger 只有这五个字段
-**不支持**：附件、抄送（CC）、密送（BCC）、回复地址、自定义头。
+```php
+$message = new Message(
+    to: 'user@example.com',
+    subject: '【夕梦】你的工单有新回复',
+    html: '<p>客服回复了你的问题</p>',
+    replyTo: 'support@example.com',   // 用户点「回复」会到客服邮箱
+);
+```
 
-这不是"还没做"，是刻意的：这些能力一旦加上，`Message` 就不再是纯标量结构，
-没法 JSON 序列化进队列。
+### `replyTo` 的典型用途
+
+从 `noreply@` 发通知，但希望用户回复时到客服邮箱：
+
+```php
+// config/mail.php
+'from' => 'noreply@example.com',
+
+// 发信时
+new Message(..., replyTo: 'support@example.com')
+// → 报文里有 Reply-To: <support@example.com>
+```
+
+不指定时不加这个头，邮件客户端会退回用 `From`——这是更常见的行为。
+
+::: danger 仍然不支持的
+**附件、抄送（CC）、密送（BCC）、自定义头**。
+
+`replyTo` 之所以能加，是因为它仍是**单个标量**，不影响 JSON 序列化。
+附件要带二进制和 MIME 类型，CC/BCC 要带数组——那会让 `Message` 不再是纯标量结构，
+没法直接进队列。
 
 需要附件时——**发一个下载链接**，不要把文件塞进邮件。
 :::
@@ -178,6 +204,60 @@ MAIL_PORT=25
 postfix 负责 `smtp.gmail.com:587` + TLS + 认证 + DKIM，你的代码只连 localhost。
 
 **好处**：证书、协议、重试、签名都交给成熟的 MTA。
+
+## 运行时配置（SMTP 存在数据库里）
+
+配置来自后台「系统设置 → 邮件」时，`config/mail.php` 的静态配置用不上。
+用 `withConfig()` 按运行时参数造一个发送器：
+
+```php
+use SunsetReverie\Mail\MailManager;
+
+final class MailService
+{
+    public function __construct(private readonly MailManager $mail) {}
+
+    public function send(Message $message): void
+    {
+        $cfg = $this->loadFromSettings();   // 从数据库读
+
+        $this->mail->withConfig([
+            'driver' => 'smtp',
+            'host' => $cfg['host'],
+            'port' => (int) $cfg['port'],
+            'encryption' => $cfg['encryption'],   // 空 / tls / ssl
+            'username' => $cfg['username'],
+            'password' => $cfg['password'],       // 授权码，不是登录密码
+            'from' => $cfg['from'],
+            'from_name' => $cfg['from_name'],
+            'timeout' => 10,
+            'verify_peer' => true,
+        ])->send($message);
+    }
+}
+```
+
+参数结构与 `config/mail.php` 里 `mailers.<name>` 完全一致，可以直接把配置数组传进去。
+
+::: tip 为什么不缓存
+`withConfig()` **每次都新建实例**，不进 `mailer()` 的缓存。
+
+因为参数来自数据库，可能随时改。缓存会让「后台改了设置不生效」——
+那正是设置页最容易让人困惑的地方。
+:::
+
+::: warning 没有 `Mail` 门面
+框架只有 7 个门面（Auth / Cache / Config / DB / Log / Route / Validator），
+邮件要**注入 `MailManager`**，不能写 `Mail::send()`。
+
+```php
+// ✅
+public function __construct(private readonly MailManager $mail) {}
+
+// ❌ Mail 门面不存在
+Mail::withConfig([...]);
+```
+:::
 
 ## 用队列
 

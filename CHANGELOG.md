@@ -11,6 +11,125 @@
 
 - 待办见文档 18.3.0「当前验收状态」的缺口列表
 
+## [1.0.0-beta.2.6] - 2026-11-28
+
+补齐 beta.2.5 遗留的三项：FW-012 的文档说明、S7 邮件能力、S8 token 来源。
+
+### 新增：JWT 守卫支持从 Cookie 取 token（S8）
+
+```php
+// config/auth.php
+'guards' => [
+    'web' => [
+        'driver' => 'jwt',
+        'token_source' => 'cookie',        // header（默认）/ cookie / auto
+        'cookie_name' => 'access_token',
+    ],
+],
+```
+
+| `token_source` | 行为 |
+| --- | --- |
+| `header`（默认） | 只认 `Authorization: Bearer xxx` |
+| `cookie` | 只从 cookie 取 |
+| `auto` | 先看 header，没有再退到 cookie |
+
+**解决的是所有 Web 项目的共性需求**：Web 端为了防 XSS，token 必须放
+HttpOnly cookie（JS 读不到），而移动端 / 第三方走 Authorization 头。
+
+之前只能写个 Provider 去改 `$_SERVER['HTTP_AUTHORIZATION']`——
+那是「预订请求」的绕路做法，现在一个配置项解决。
+
+`auto` 模式**header 优先**：如果 cookie 优先，攻击者可以通过设置 cookie
+覆盖掉正常请求的 Authorization 头。
+
+配套给 `Request` 加了 cookie 支持：
+
+```php
+$request->cookie('access_token');           // ?string
+$request->cookie('missing', 'default');     // 带默认值
+$request->cookies();                        // 全部
+```
+
+`Request::create()` 也加了 `$cookies` 参数，测试里可以直接造。
+
+### 新增：`MailManager::withConfig()` 与 `Message::replyTo`（S7）
+
+**运行时配置**——SMTP 参数存在数据库（后台「系统设置 → 邮件」）时，
+`config/mail.php` 的静态配置用不上：
+
+```php
+$this->mail->withConfig([
+    'driver' => 'smtp',
+    'host' => $cfg['host'],
+    'port' => (int) $cfg['port'],
+    'encryption' => $cfg['encryption'],
+    'username' => $cfg['username'],
+    'password' => $cfg['password'],
+    'from' => $cfg['from'],
+    'from_name' => $cfg['from_name'],
+])->send($message);
+```
+
+参数结构与 `config/mail.php` 里 `mailers.<name>` 完全一致。
+**每次新建实例，不进缓存**——配置来自数据库可能随时改，
+缓存会让「后台改了设置不生效」。
+
+**Reply-To**：
+
+```php
+new Message(
+    to: 'user@example.com',
+    subject: '你的工单有新回复',
+    html: '<p>客服回复了你的问题</p>',
+    replyTo: 'support@example.com',   // 用户点「回复」会到客服邮箱
+)
+```
+
+不指定时不加这个头，客户端退回用 `From`。
+
+`replyTo` 之所以能加：它仍是**单个标量**，不影响 `Message` 的 JSON 序列化
+（这是它能进队列的前提）。附件 / CC / BCC 仍不支持——那些会破坏纯标量结构。
+
+### 文档：FW-012 的两处说明
+
+beta.2.5 里只补了 `.env.example` 的键，没补这两条语义说明，本版补上。
+
+**① `JWT_TTL` 等只作用于 `jwt` 守卫**
+
+`.env.example` 的 JWT 分组加了注释：
+
+> `JWT_TTL` / `JWT_REFRESH_TTL` / `JWT_ENFORCE_VERSION` 只作用于框架自带的
+> `jwt` 守卫。多域项目在 `config/auth.php` 里新增的守卫（如 `web`）需要
+> 各自的 `JWT_WEB_TTL` 等键，改上面的值不会影响它们。
+
+`auth.md` 新增「多守卫的 TTL 是分开配的」一节。
+
+**② `AUTH_GUARD` 只决定默认守卫**
+
+`config.md` 的那一行补全：
+
+> 只决定 `Auth::*` 无参调用时用哪个，**不影响路由上的 `auth` 中间件**（那个按域解析）。
+
+`auth.md` 也写了同样的说明——这是多域项目最容易误解的地方：
+改 `AUTH_GUARD` 不一定能改变某个域实际用的守卫。
+
+### 校验
+
+```text
+436 用例 / 1120 断言    通过（+11）
+PHPStan level 8          零错误
+架构检查 8 项             全过
+文档构建                 0 dead link
+```
+
+新增测试：
+
+| 文件 | 覆盖 |
+| --- | --- |
+| `JwtTokenSourceTest` | 5 个：cookie 源、header 源、auto 优先 header、自定义 cookie 名、Request cookie 读取 |
+| `MailRuntimeConfigTest` | 6 个：withConfig 造 SMTP、空 encryption 归一、不支持驱动抛异常、不影响单例、Reply-To 出现、为空时不加 |
+
 ## [1.0.0-beta.2.5] - 2026-11-27
 
 第二个项目（SunsetReverieBlog）暴露的问题。八条，其中两条影响所有项目。

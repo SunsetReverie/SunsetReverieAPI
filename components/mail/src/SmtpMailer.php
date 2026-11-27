@@ -235,6 +235,16 @@ final class SmtpMailer implements MailerInterface
             sprintf('Content-Type: multipart/alternative; boundary="%s"', $boundary),
         ];
 
+        /*
+         * Reply-To 只在消息里指定了才加。
+         *
+         * 场景：从「noreply@」发通知，但希望用户点回复时能到客服邮箱。
+         * 不指定时不加这个头，让客户端回退到 From —— 这是更常见的行为。
+         */
+        if ($message->replyTo !== '') {
+            $headers[] = sprintf('Reply-To: <%s>', $message->replyTo);
+        }
+
         // 正文分行 base64：单行过长会被部分 MTA 截断
         $encode = static fn (string $body): string => chunk_split(base64_encode($body), 76, "\r\n");
 

@@ -117,7 +117,7 @@ php bin/sr key:generate
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `AUTH_GUARD` | `jwt` | 默认守卫 |
+| `AUTH_GUARD` | `jwt` | 默认守卫。只决定 `Auth::*` 无参调用时用哪个，**不影响路由上的 `auth` 中间件**（那个按域解析） |
 | `JWT_SECRET` | 空 | `jwt:secret` 生成。**换它会让所有 token 失效** |
 | `JWT_TTL` | `7200` | access token 有效期（秒） |
 | `JWT_REFRESH_TTL` | `2592000` | refresh token 有效期（秒，30 天） |
